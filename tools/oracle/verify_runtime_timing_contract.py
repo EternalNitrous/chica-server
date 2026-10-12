@@ -126,6 +126,29 @@ def main() -> int:
     if "gaitEngine.beginWalkSession();" not in worker_start:
         raise AssertionError("new walk worker does not reset its source-local phase/anchors")
 
+    # The original client releases its touch pad with clear, not walkclear.
+    # d.n0 nulls f.h/f.g without sitting or cancelling the workers' private
+    # input/anchors. Those workers clear the logical flags when they finish.
+    clear_command = section(
+        source, '} else if (command.startsWith("clear")) {',
+        '} else if (command.startsWith("setclear")) {',
+    )
+    if "releaseMovementTargets();" not in clear_command:
+        raise AssertionError("clear does not release both shared movement targets")
+    for forbidden in ("setOriginalStanding(", "relayStatus =", "filteredWalk =",
+                      "walkStepCount =", "walkModeIndex ="):
+        if forbidden in clear_command:
+            raise AssertionError(f"clear changes posture or private gait state: {forbidden}")
+    release_targets = section(
+        source, "private void releaseMovementTargets()",
+        "private void requestOriginalWalkStop(boolean logTargetNull, boolean clearMotionFlag)",
+    )
+    for statement in ("resetSetControls(false);", "requestOriginalWalkStop(false, false);"):
+        if statement not in release_targets:
+            raise AssertionError(f"clear releases a logical motion flag too early: {statement}")
+    if "boolean walking = (activeWalk && !pendingStopStep) || transitioningToStop;" not in gait_step:
+        raise AssertionError("clear keeps starting anchors instead of draining its released target")
+
     # d.n0 replaces f.h with a complete target; z0.o.b(true, ...) leaves an
     # already-running B/G worker and its dive/flex form unchanged. These guards
     # supplement paired APK entry captures; they do not prove trajectory parity.

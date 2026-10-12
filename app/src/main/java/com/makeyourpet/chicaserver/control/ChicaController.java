@@ -380,7 +380,7 @@ public final class ChicaController {
     }
 
     public synchronized void requestOriginalClientStop() {
-        requestOriginalWalkStop(false);
+        releaseMovementTargets();
     }
 
     public synchronized void setCameraEnabled(boolean enabled) {
@@ -587,17 +587,9 @@ public final class ChicaController {
                 startOriginalWalkWorkerLocked();
             }
         } else if (command.startsWith("clear")) {
-            activeWalk = false;
-            pendingWalkClear = false;
-            pendingStopStep = false;
-            lastWalk = new WalkVector(0.0d, 0.0d, 0.0d);
-            filteredWalk = new WalkVector(0.0d, 0.0d, 0.0d);
-            walkStepCount = 0;
-            walkModeIndex = -1;
-            resetSetControls();
-            if (relayStatus && !originalMotionBusy()) {
-                setOriginalStanding(false, true);
-            }
+            // d.n0 only nulls f.h/f.g on joystick release. Let their workers
+            // finish without changing standing, torque, gait or private input.
+            releaseMovementTargets();
         } else if (command.startsWith("setclear")) {
             resetSetControls();
         } else if (command.startsWith("set")) {
@@ -716,6 +708,10 @@ public final class ChicaController {
     }
 
     private void resetSetControls() {
+        resetSetControls(true);
+    }
+
+    private void resetSetControls(boolean clearMotionFlag) {
         // d.n0 clears f.h. The worker keeps its already-filtered local target
         // and consumes that target before entering its original release path.
         setPoseTargetActive = false;
@@ -725,9 +721,9 @@ public final class ChicaController {
         lastSecondaryY = 0.0d;
         lastTertiaryX = 0.0d;
         lastTertiaryY = 0.0d;
-        // b(false) clears the motion flag immediately; the old thread drains
-        // with its private target/velocity while another worker may start.
-        setWorkerRunning = false;
+        // setclear releases b(false) immediately. clear/bye only release f.h,
+        // keeping the flag until the private worker completes its release.
+        if (clearMotionFlag) setWorkerRunning = false;
     }
 
     private void setOriginalRelay(boolean enabled) {
@@ -1048,6 +1044,8 @@ public final class ChicaController {
                 for (int leg : quadrupedActiveLegs) {
                     publishTimedPoseRampToNeutral(new int[] {leg}, threshold, lift, layerBlend, duration);
                 }
+                // z0.o.g() ends the standing quad sequence with p3.a.p().
+                publishOriginalLayerFade();
             } else {
                 publishTimedPoseRampToNeutral(quadrupedActiveLegs, threshold, lift, layerBlend, duration);
             }
@@ -1222,6 +1220,14 @@ public final class ChicaController {
                                                double layerBlend,
                                                double durationMs) {
         if (!gaitEngine.beginPoseRampToNeutral(legs, threshold, lift, layerBlend, durationMs)) return;
+        if (legs.length == 1 && activeOutputLegs.length == 4
+                && gaitEngine.beginCogLeanRamp(legs[0], durationMs)) {
+            // p3.a.M shifts support weight before swinging the selected foot.
+            // Selection already passed the threshold check; use the pose after
+            // the lean to build that swing without selecting the foot again.
+            publishTimedAnimation("M_cog", durationMs);
+            if (!gaitEngine.beginPoseRampToNeutral(legs, -1.0d, lift, layerBlend, durationMs)) return;
+        }
         publishTimedAnimation("M", durationMs);
     }
 
@@ -1557,7 +1563,8 @@ public final class ChicaController {
         long now = System.currentTimeMillis();
         double dtMs = Math.max(0.0d, now - lastStepMillis) * currentMode().speed;
         boolean transitioningToStop = pendingWalkClear;
-        boolean walking = activeWalk || transitioningToStop;
+        // clear leaves the logical flag set while releasing the worker target.
+        boolean walking = (activeWalk && !pendingStopStep) || transitioningToStop;
         boolean stopping = pendingStopStep;
         // z0.e drains its local target/anchors independently of the stand and
         // relay flags. A sit accepted after walkclear must not kill that thread.
@@ -1616,6 +1623,9 @@ public final class ChicaController {
                 publishOriginalLayerFade();
             }
             synchronized (ChicaController.this) {
+                activeWalk = false;
+                pendingWalkClear = false;
+                pendingStopStep = false;
                 walkWorkerRunning = false;
             }
         }, "chica-original-walk");
@@ -1666,13 +1676,21 @@ public final class ChicaController {
     }
 
     private void requestOriginalWalkStop(boolean logTargetNull) {
+        requestOriginalWalkStop(logTargetNull, true);
+    }
+
+    private void releaseMovementTargets() {
+        resetSetControls(false);
+        requestOriginalWalkStop(false, false);
+    }
+
+    private void requestOriginalWalkStop(boolean logTargetNull, boolean clearMotionFlag) {
         if (logTargetNull) {
             logControl("walkclear_target_null", null);
         }
-        if (standing && relayStatus && walkWorkerRunning) {
-            pendingStopStep = false;
-            pendingWalkClear = true;
-            activeWalk = false;
+        if (walkWorkerRunning) {
+            if (!pendingStopStep) pendingWalkClear = true;
+            if (clearMotionFlag) activeWalk = false;
             lastWalk = new WalkVector(0.0d, 0.0d, 0.0d);
             return;
         }
